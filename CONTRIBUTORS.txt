@@ -252,3 +252,10 @@ In addition, we would like to thank:
 * The Mono Project
 * The NANT Developers
 * Microsoft (.NET, MSSQL-Adapters)
+
+= Coir (Migrating Coconuts) bundled third-party components =
+The Coir distribution builds in a third-party WebRTC voice stack in place of the
+stock os-webrtc-janus addon. With thanks to its authors:
+* WolfVoice — WebRTC voice server and protocol — CodeWolf (Paul), https://wolf.uk.com
+* WolfVoice OpenSim addon (os-webrtc-janus -> WolfVoice) — Mickael (Vlad-BloodMoon),
+  https://github.com/Vlad-BloodMoon/opensim  (branch release/bloodmoon-webrtc.3)
