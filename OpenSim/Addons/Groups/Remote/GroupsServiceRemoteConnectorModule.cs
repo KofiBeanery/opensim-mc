@@ -357,6 +357,12 @@ namespace OpenSim.Groups
             return m_GroupsService.GetAgentToGroupInvite(RequestingAgentID, inviteID);
         }
 
+        public List<ExtendedGroupBanData> GetGroupBans(string RequestingAgentID, UUID GroupID)
+            => m_GroupsService.GetGroupBans(RequestingAgentID, GroupID);
+
+        public bool ChangeGroupBans(string RequestingAgentID, UUID GroupID, bool ban, string[] AgentIDs)
+            => m_GroupsService.ChangeGroupBans(RequestingAgentID, GroupID, ban, AgentIDs);
+
         public void RemoveAgentToGroupInvite(string RequestingAgentID, UUID inviteID)
         {
             m_GroupsService.RemoveAgentToGroupInvite(RequestingAgentID, inviteID);
