@@ -1452,7 +1452,12 @@ namespace OpenSim.Region.CoreModules.World.Land
                     {
                         curByte = LandChannel.LAND_TYPE_OWNED_BY_GROUP;
                     }
-                    else if (currentParcelLandData.SalePrice > 0 &&
+                    // Classify "for sale" by the actual ForSale flag bit, not SalePrice > 0.
+                    // Every parcel defaults to SalePrice = 0, so the old proxy could not tell
+                    // "not for sale" apart from "for sale at no cost": a free parcel with the
+                    // ForSale flag actively set never rendered as purchasable. Now matches the
+                    // ForSale-bit test this file already uses in its purchase logic.
+                    else if ((currentParcelLandData.Flags & (uint)ParcelFlags.ForSale) != 0 &&
                                 (currentParcelLandData.AuthBuyerID.IsZero() ||
                                 currentParcelLandData.AuthBuyerID.Equals(remote_client.AgentId)))
                     {

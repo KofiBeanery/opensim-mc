@@ -2185,8 +2185,12 @@ namespace OpenSim.Region.ClientStack.LindenUDP
             tpLocal.Info.LookAt = lookAt;
             tpLocal.Info.Position = position;
 
-            // Hack to get this out immediately and skip throttles
-            OutPacket(tpLocal, ThrottleOutPacketType.Unknown);
+            // Queue the teleport in the same (Task) queue the avatar's own terse updates use,
+            // behind any already built. Previously it skipped the throttles and went out ahead
+            // of them, so a terse update built a moment before the teleport could reach the
+            // viewer after this and snap the avatar back to where it had been until the next
+            // update - the snap back after a local teleport while moving.
+            OutPacket(tpLocal, ThrottleOutPacketType.Task);
         }
 
         public virtual void SendRegionTeleport(ulong regionHandle, byte simAccess, IPEndPoint newRegionEndPoint, uint locationID,
