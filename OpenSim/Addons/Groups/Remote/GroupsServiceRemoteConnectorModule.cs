@@ -33,6 +33,7 @@ using System.Threading;
 using System.Text;
 
 using OpenSim.Framework;
+using OpenSim.Framework.Servers;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Server.Base;
@@ -57,6 +58,9 @@ namespace OpenSim.Groups
 
         private RemoteConnectorCacheWrapper m_CacheWrapper;
 
+        // [Groups] SecretKey: when set, this region takes Robust's notices of group changes (empty = feature off)
+        private string m_SecretKey = string.Empty;
+
         #region constructors
         public GroupsServiceRemoteConnectorModule()
         {
@@ -73,6 +77,7 @@ namespace OpenSim.Groups
 
         private void Init(IConfigSource config)
         {
+            m_SecretKey = config.Configs["Groups"]?.GetString("SecretKey", string.Empty) ?? string.Empty;
             m_GroupsService = new GroupsServiceRemoteConnector(config);
             m_Scenes = new List<Scene>();
 
@@ -136,6 +141,8 @@ namespace OpenSim.Groups
             {
                 m_UserManagement = scene.RequestModuleInterface<IUserManagement>();
                 m_CacheWrapper = new RemoteConnectorCacheWrapper(m_UserManagement);
+                // Robust tells this region server of group changes, so its caches forget them at once
+                GroupsChangeNotice.Listen(MainServer.Instance, m_SecretKey);
             }
         }
 

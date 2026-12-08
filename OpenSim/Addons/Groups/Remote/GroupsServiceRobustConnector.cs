@@ -73,7 +73,38 @@ namespace OpenSim.Groups
 
             IServiceAuth auth = ServiceAuth.Create(config, m_ConfigName);
 
-            server.AddStreamHandler(new GroupsServicePostHandler(m_GroupsService, auth));
+            server.AddStreamHandler(new GroupsServicePostHandler(m_GroupsService, auth, ChangeNotifier(config, groupsConfig, key)));
+        }
+
+        /// <summary>
+        /// The notifier telling the region servers of group changes (<see cref="GroupsChangeNotice"/>), when a key is set:
+        /// the regions take the notices only with it. It lists the region servers through the grid service named by
+        /// <c>[Groups] GridService</c>, or else <c>[GridService] LocalServiceModule</c>. Without a key it is null and no
+        /// notices are sent: the caches expire as before.
+        /// </summary>
+        private static IGroupsChangeNotifier ChangeNotifier(IConfigSource config, IConfig groupsConfig, string key)
+        {
+            if (string.IsNullOrEmpty(key))
+                return null;
+
+            string gridDll = groupsConfig?.GetString("GridService", string.Empty) ?? string.Empty;
+            if (gridDll.Length == 0)
+                gridDll = config.Configs["GridService"]?.GetString("LocalServiceModule", string.Empty) ?? string.Empty;
+            if (gridDll.Length == 0)
+            {
+                m_log.WarnFormat("[Groups.RobustConnector]: no grid service to list the region servers: regions will not be told of group changes");
+                return null;
+            }
+
+            IGridService grid = ServerUtils.LoadPlugin<IGridService>(gridDll, new object[] { config });
+            if (grid == null)
+            {
+                m_log.WarnFormat("[Groups.RobustConnector]: could not load {0}: regions will not be told of group changes", gridDll);
+                return null;
+            }
+
+            m_log.InfoFormat("[Groups.RobustConnector]: telling the region servers of group changes");
+            return new GroupsChangeNotifier(GroupsChangeNotifier.ServersOf(grid), key);
         }
     }
 
@@ -82,11 +113,19 @@ namespace OpenSim.Groups
         private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
         private GroupsService m_GroupsService;
+        private readonly IGroupsChangeNotifier m_changes;
 
         public GroupsServicePostHandler(GroupsService service, IServiceAuth auth) :
+            this(service, auth, null)
+        {
+        }
+
+        /// <param name="changes">Told of each group a request changes, to tell the region servers (null = off).</param>
+        public GroupsServicePostHandler(GroupsService service, IServiceAuth auth, IGroupsChangeNotifier changes) :
             base("POST", "/groups", auth)
         {
             m_GroupsService = service;
+            m_changes = changes;
         }
 
         protected override byte[] ProcessRequest(string path, Stream requestData,
@@ -112,56 +151,76 @@ namespace OpenSim.Groups
                 request.Remove("METHOD");
 
 //                m_log.DebugFormat("[Groups.Handler]: {0}", method);
-                switch (method)
+                // what the region servers cache about the group is out of date after a change: tell them
+                if (m_changes != null && ChangesAGroup(method) && request.TryGetValue("GroupID", out object gid)
+                    && UUID.TryParse(gid?.ToString(), out UUID changed) && changed.IsNotZero())
                 {
-                    case "PUTGROUP":
-                        return HandleAddOrUpdateGroup(request);
-                    case "GETGROUP":
-                        return HandleGetGroup(request);
-                    case "ADDAGENTTOGROUP":
-                        return HandleAddAgentToGroup(request);
-                    case "REMOVEAGENTFROMGROUP":
-                        return HandleRemoveAgentFromGroup(request);
-                    case "GETMEMBERSHIP":
-                        return HandleGetMembership(request);
-                    case "GETGROUPMEMBERS":
-                        return HandleGetGroupMembers(request);
-                    case "PUTROLE":
-                        return HandlePutRole(request);
-                    case "REMOVEROLE":
-                        return HandleRemoveRole(request);
-                    case "GETGROUPROLES":
-                        return HandleGetGroupRoles(request);
-                    case "GETROLEMEMBERS":
-                        return HandleGetRoleMembers(request);
-                    case "AGENTROLE":
-                        return HandleAgentRole(request);
-                    case "GETAGENTROLES":
-                        return HandleGetAgentRoles(request);
-                    case "SETACTIVE":
-                        return HandleSetActive(request);
-                    case "UPDATEMEMBERSHIP":
-                        return HandleUpdateMembership(request);
-                    case "INVITE":
-                        return HandleInvite(request);
-                    case "ADDNOTICE":
-                        return HandleAddNotice(request);
-                    case "GETNOTICES":
-                        return HandleGetNotices(request);
-                    case "FINDGROUPS":
-                        return HandleFindGroups(request);
-                    case "GETBANS":
-                        return HandleGetBans(request);
-                    case "BAN":
-                        return HandleBan(request);
+                    byte[] reply = Dispatch(method, request);
+                    // the avatar whose own groups changed with it (a join, a leave, a role, a title, a setting)
+                    m_changes.Changed(changed, request.TryGetValue("AgentID", out object aid) ? aid?.ToString() : null);
+                    return reply;
                 }
-                m_log.DebugFormat("[GROUPS HANDLER]: unknown method request: {0}", method);
+                return Dispatch(method, request);
             }
             catch (Exception e)
             {
                 m_log.Error(string.Format("[GROUPS HANDLER]: Exception {0} ", e.Message), e);
             }
 
+            return FailureResult();
+        }
+
+        /// <summary>The methods that change what a region caches about a group (invitations are not cached).</summary>
+        private static bool ChangesAGroup(string method) => method is "PUTGROUP" or "ADDAGENTTOGROUP" or
+            "REMOVEAGENTFROMGROUP" or "PUTROLE" or "REMOVEROLE" or "AGENTROLE" or "SETACTIVE" or "UPDATEMEMBERSHIP" or
+            "ADDNOTICE";
+
+        private byte[] Dispatch(string method, Dictionary<string, object> request)
+        {
+            switch (method)
+            {
+                case "PUTGROUP":
+                    return HandleAddOrUpdateGroup(request);
+                case "GETGROUP":
+                    return HandleGetGroup(request);
+                case "ADDAGENTTOGROUP":
+                    return HandleAddAgentToGroup(request);
+                case "REMOVEAGENTFROMGROUP":
+                    return HandleRemoveAgentFromGroup(request);
+                case "GETMEMBERSHIP":
+                    return HandleGetMembership(request);
+                case "GETGROUPMEMBERS":
+                    return HandleGetGroupMembers(request);
+                case "PUTROLE":
+                    return HandlePutRole(request);
+                case "REMOVEROLE":
+                    return HandleRemoveRole(request);
+                case "GETGROUPROLES":
+                    return HandleGetGroupRoles(request);
+                case "GETROLEMEMBERS":
+                    return HandleGetRoleMembers(request);
+                case "AGENTROLE":
+                    return HandleAgentRole(request);
+                case "GETAGENTROLES":
+                    return HandleGetAgentRoles(request);
+                case "SETACTIVE":
+                    return HandleSetActive(request);
+                case "UPDATEMEMBERSHIP":
+                    return HandleUpdateMembership(request);
+                case "INVITE":
+                    return HandleInvite(request);
+                case "ADDNOTICE":
+                    return HandleAddNotice(request);
+                case "GETNOTICES":
+                    return HandleGetNotices(request);
+                case "FINDGROUPS":
+                    return HandleFindGroups(request);
+                case "GETBANS":
+                    return HandleGetBans(request);
+                case "BAN":
+                    return HandleBan(request);
+            }
+            m_log.DebugFormat("[GROUPS HANDLER]: unknown method request: {0}", method);
             return FailureResult();
         }
 
