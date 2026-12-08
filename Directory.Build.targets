@@ -26,4 +26,22 @@
     </ItemGroup>
     <Copy SourceFiles="@(_McNuGetRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
+
+  <!--
+    MC backdoor guard: Oracle's MySql.Data driver is BANNED on this fork — use MySqlConnector.
+    The build FAILS if any project references MySql.Data, or if a bin/MySql.Data.dll reappears
+    (committed to the repo bin, or copied into the shared output). A stray `using MySql.Data...`
+    with no reference already fails to compile (CS0246), so this closes the re-enablement vector:
+    re-adding the reference and/or the dll. master (the pure upstream Core mirror) has NO
+    Directory.Build.targets, so this governs only mc-clean and everything built on it — never
+    the mirror, which legitimately keeps Oracle.
+  -->
+  <Target Name="MC_BanOracleMySqlData" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'%(Reference.Filename)' == 'MySql.Data'"
+           Text="MySql.Data (Oracle) is BANNED on this fork — use MySqlConnector. Project '$(MSBuildProjectName)' references it; remove the reference." />
+    <Error Condition="Exists('$(MSBuildThisFileDirectory)bin\MySql.Data.dll')"
+           Text="bin/MySql.Data.dll has reappeared in the repo — the Oracle driver is BANNED on this fork; delete it and use MySqlConnector." />
+    <Error Condition="Exists('$(OutDir)MySql.Data.dll')"
+           Text="MySql.Data.dll was copied into the build output ($(OutDir)) — the Oracle driver is BANNED on this fork; remove whatever re-introduced it." />
+  </Target>
 </Project>
