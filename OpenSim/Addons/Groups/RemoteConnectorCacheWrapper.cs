@@ -73,6 +73,29 @@ namespace OpenSim.Groups
         public RemoteConnectorCacheWrapper(IUserManagement uman)
         {
             m_ForeignImporter = new ForeignImporter(uman);
+            // take part in the group-change notice: Robust can tell this cache to forget a group at once
+            GroupsChangeNotice.Register(this);
+        }
+
+        /// <summary>
+        /// A group changed elsewhere (Robust's <see cref="GroupsChangeNotice"/>): forget what is cached about it. The
+        /// memberships cached per avatar carry every group the avatar is in, so for now this forgets the whole cache,
+        /// as a change made through this region does.
+        /// </summary>
+        public void ForgetGroup(UUID groupID)
+        {
+            lock (m_Cache)
+                m_Cache.Clear();
+        }
+
+        /// <summary>
+        /// An avatar's groups changed elsewhere (Robust's <see cref="GroupsChangeNotice"/>): forget what is cached
+        /// about them. Coarse for now (the whole cache), as <see cref="ForgetGroup"/> is.
+        /// </summary>
+        public void ForgetAgent(string agentID)
+        {
+            lock (m_Cache)
+                m_Cache.Clear();
         }
 
         public UUID CreateGroup(UUID RequestingAgentID, GroupRecordDelegate d)
