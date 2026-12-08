@@ -27,6 +27,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using log4net;
 using Mono.Addins;
@@ -59,6 +61,9 @@ namespace OpenSim.Region.CoreModules
         private string m_dWindPluginName = "SimpleRandomWind";
         private Dictionary<string, IWindModelPlugin> m_availableWindPlugins = new Dictionary<string, IWindModelPlugin>();
 
+        // Script-made wind volumes, from the [Weather] section. Off unless [Weather] enabled = true.
+        private IWindVolumeStore m_windVolumes = new WindVolumeStore(false);
+
         // Simplified windSpeeds based on the fact that the client protocal tracks at a resolution of 16m
         private Vector2[] windSpeeds = new Vector2[16 * 16];
 
@@ -67,6 +72,7 @@ namespace OpenSim.Region.CoreModules
         public void Initialise(IConfigSource config)
         {
             m_windConfig = config.Configs["Wind"];
+            m_windVolumes = CreateWindVolumes(config.Configs["Weather"]);
 //            string desiredWindPlugin = m_dWindPluginName;
 
             if (m_windConfig != null)
@@ -149,8 +155,30 @@ namespace OpenSim.Region.CoreModules
                 }
             }
 
+            m_scene.AddCommand(
+                "Regions",
+                this,
+                "weather volumes",
+                "weather volumes",
+                "List the wind volumes in the region: handle, creating object, owner, shape, centre, size, wind and time left.",
+                "",
+                HandleConsoleWeatherVolumes);
+
+            m_scene.AddCommand(
+                "Regions",
+                this,
+                "weather clear",
+                "weather clear [<handle> | object <uuid>]",
+                "Remove wind volumes in the selected region: all of them, one by handle, or those made by one object.",
+                "",
+                HandleConsoleWeatherClear);
+
             // Register event handlers for when Avatars enter the region, and frame ticks
             m_scene.EventManager.OnFrame += WindUpdate;
+
+            // A volume goes with the object that made it. Nothing can be removed from a store that is off.
+            if (m_windVolumes.Enabled)
+                m_scene.EventManager.OnObjectBeingRemovedFromScene += OnObjectBeingRemovedFromScene;
 
             // Register the wind module
             m_scene.RegisterModuleInterface<IWindModule>(this);
@@ -181,6 +209,7 @@ namespace OpenSim.Region.CoreModules
 
             //  Remove our hooks
             m_scene.EventManager.OnFrame -= WindUpdate;
+            m_scene.EventManager.OnObjectBeingRemovedFromScene -= OnObjectBeingRemovedFromScene;
 //            m_scene.EventManager.OnMakeRootAgent -= OnAgentEnteredRegion;
 
         }
@@ -355,14 +384,38 @@ namespace OpenSim.Region.CoreModules
         /// <param name="y">0...255</param>
         public Vector3 WindSpeed(int x, int y, int z)
         {
-            if (m_activeWindPlugin != null)
+            IWindModelPlugin plugin = m_activeWindPlugin;
+            Vector3 wind = plugin != null ? plugin.WindSpeed(x, y, z) : Vector3.Zero;
+            return WithVolumes(wind, new Vector3(x, y, z));
+        }
+
+        /// <summary>
+        /// The wind at a position that need not lie on the integer grid: the wind model's wind at the true position plus
+        /// the weather volumes' wind there. Takes no lock and allocates nothing; a position that is not finite gives zero.
+        /// </summary>
+        public Vector3 WindSpeedAt(Vector3 position)
+        {
+            if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+                return Vector3.Zero;
+
+            IWindModelPlugin plugin = m_activeWindPlugin;
+            Vector3 wind = plugin != null ? plugin.WindSpeed(position.X, position.Y, position.Z) : Vector3.Zero;
+            return WithVolumes(wind, position);
+        }
+
+        // The model's wind plus the volumes' sum. With weather off, or no volume at the point, the model's wind comes back
+        // untouched. The volumes' vertical part passes through; the model adds none.
+        private Vector3 WithVolumes(Vector3 wind, Vector3 point)
+        {
+            IWindVolumeStore store = m_windVolumes;
+            if (store.Enabled)
             {
-                return m_activeWindPlugin.WindSpeed(x, y, z);
+                Vector3 fromVolumes = store.Sample(point);
+                if (fromVolumes != Vector3.Zero)
+                    wind += fromVolumes;
             }
-            else
-            {
-                return new Vector3(0.0f, 0.0f, 0.0f);
-            }
+
+            return float.IsFinite(wind.X) && float.IsFinite(wind.Y) && float.IsFinite(wind.Z) ? wind : Vector3.Zero;
         }
 
         public void WindParamSet(string plugin, string param, float value)
@@ -406,6 +459,8 @@ namespace OpenSim.Region.CoreModules
             }
         }
 
+        public IWindVolumeStore WindVolumes => m_windVolumes;
+
         #endregion
 
         /// <summary>
@@ -415,6 +470,8 @@ namespace OpenSim.Region.CoreModules
         {
             if ((!m_ready || m_inUpdate || (m_frame++ % m_frameUpdateRate) != 0))
                 return;
+
+            m_windVolumes.PruneExpired();
 
             m_inUpdate = true;
             Util.FireAndForget(delegate
@@ -451,5 +508,141 @@ namespace OpenSim.Region.CoreModules
             }
             return false;
         }
+
+        #region Weather volumes
+
+        /// <summary>
+        /// Reads the [Weather] section. Every key falls back to its default when absent, or (with a warning) when enabled is
+        /// not true or false or a cap is not a finite number; a negative cap counts as 0. The section
+        /// absent, or enabled left false, gives a store that accepts nothing.
+        /// </summary>
+        public static IWindVolumeStore CreateWindVolumes(IConfig weather, Func<long> clockMs = null)
+        {
+            if (weather == null) return new WindVolumeStore(false, null, clockMs);
+
+            var defaults = new WindVolumeLimits();
+            var limits = new WindVolumeLimits
+            {
+                MaxVolumesRegion = Math.Max(0, ReadCount(weather, "max_volumes_region", defaults.MaxVolumesRegion)),
+                MaxVolumesObject = Math.Max(0, ReadCount(weather, "max_volumes_object", defaults.MaxVolumesObject)),
+                MaxRadius = Math.Max(0f, ReadNumber(weather, "max_radius", defaults.MaxRadius)),
+                MaxHeight = Math.Max(0f, ReadNumber(weather, "max_height", defaults.MaxHeight)),
+                MaxSpeed = Math.Max(0f, ReadNumber(weather, "max_speed", defaults.MaxSpeed)),
+                MaxLifetimeSeconds = Math.Max(0f, ReadNumber(weather, "max_lifetime", defaults.MaxLifetimeSeconds)),
+            };
+            bool enabled = ReadSwitch(weather, "enabled", false);
+            if (enabled)
+                m_log.InfoFormat(
+                    "[WEATHER] Enabled: at most {0} wind volumes per region and {1} per object, radius {2} m, height {3} m, speed {4} m/s, lifetime {5} s.",
+                    limits.MaxVolumesRegion, limits.MaxVolumesObject, limits.MaxRadius, limits.MaxHeight, limits.MaxSpeed, limits.MaxLifetimeSeconds);
+            return new WindVolumeStore(enabled, limits, clockMs);
+        }
+
+        // Nini's GetInt and GetFloat throw on text that is not a number, which would leave the region without a wind module.
+        // A value that is not a whole number takes the key's default instead, with a warning.
+        private static int ReadCount(IConfig weather, string key, int fallback)
+        {
+            string text = weather.GetString(key, null);
+            if (text == null)
+                return fallback;
+
+            if (int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
+                return value;
+
+            m_log.WarnFormat("[WEATHER] [Weather] {0} = {1} is not a whole number; using {2}.", key, text, fallback);
+            return fallback;
+        }
+
+        // Nini's GetBoolean throws on a word it has no alias for (such as a misspelt "true"). Nini still reads the value, so
+        // every spelling it accepts keeps working; any other takes the default, with a warning.
+        private static bool ReadSwitch(IConfig weather, string key, bool fallback)
+        {
+            try
+            {
+                return weather.GetBoolean(key, fallback);
+            }
+            catch (ArgumentException)
+            {
+                m_log.WarnFormat("[WEATHER] [Weather] {0} = {1} is not true or false; using {2}.", key, weather.GetString(key, ""), fallback);
+                return fallback;
+            }
+        }
+
+        // As ReadCount, for a number of metres, metres per second or seconds. NaN and infinity are refused too: a cap that
+        // is not a finite number would make every comparison with it false, so it would cap nothing.
+        private static float ReadNumber(IConfig weather, string key, float fallback)
+        {
+            string text = weather.GetString(key, null);
+            if (text == null)
+                return fallback;
+
+            if (float.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float value) && float.IsFinite(value))
+                return value;
+
+            m_log.WarnFormat("[WEATHER] [Weather] {0} = {1} is not a finite number; using {2}.", key, text, fallback);
+            return fallback;
+        }
+
+        /// <summary>
+        /// Ends the wind volumes of an object that has left the scene. The scene raises the event from DeleteSceneObject,
+        /// which every way an object goes passes through: delete, take (to inventory or a copy taken and the original
+        /// deleted), return, die, crossing out of the region (the sending region lets go of its copy), and an attachment
+        /// being detached or its wearer leaving.
+        /// A volume is keyed by the object's linkset (its root's UUID, which the script functions store from
+        /// SceneObjectPart.ParentGroup), so a volume made from a child prim ends with its linkset. A script that is reset or
+        /// removed does not end its volumes, as with a particle system: the object keeps them, a fresh script lists them
+        /// again, and their lifetime bounds them.
+        /// </summary>
+        private void OnObjectBeingRemovedFromScene(SceneObjectGroup group)
+        {
+            // Count reads the snapshot without a lock; most objects have no volume, and removing takes the write lock.
+            if (group == null || m_windVolumes.Count == 0)
+                return;
+
+            int removed = m_windVolumes.RemoveByCreator(group.UUID);
+            if (removed > 0)
+                m_log.DebugFormat("[WEATHER] Removed {0} wind volume(s) of object {1}, which left {2}.", removed, group.UUID, m_scene.Name);
+        }
+
+        // True when this region is the one the console command is for: the selected region, or any region when none is.
+        private bool ConsoleRegionIsMine()
+        {
+            Scene selected = m_scene.ConsoleScene();
+            return selected == null || selected == m_scene;
+        }
+
+        private void HandleConsoleWeatherVolumes(string module, string[] cmdparams)
+        {
+            if (!ConsoleRegionIsMine())
+                return;
+
+            WindVolumeConsole.List(m_windVolumes, m_scene.Name, Environment.TickCount64, ConsoleLine);
+        }
+
+        // weather clear [<handle> | object <uuid>]. Handles are numbered per region, and a clear changes state, so a clear
+        // acts only in a region the operator has selected; "object <uuid>" is the exception, since a UUID names one object.
+        private void HandleConsoleWeatherClear(string module, string[] cmdparams)
+        {
+            string[] words = cmdparams.Skip(2).ToArray();
+            bool byObject = words.Length > 0 && words[0].Equals("object", StringComparison.OrdinalIgnoreCase);
+
+            if (!ConsoleRegionIsMine())
+                return;
+
+            if (m_scene.ConsoleScene() == null && !byObject)
+            {
+                // With no region selected every region's module sees the command, so this line appears once per region.
+                ConsoleLine("Please change to a specific region first (change region <name>); weather clear acts on one region.");
+                return;
+            }
+
+            int removed = WindVolumeConsole.Clear(m_windVolumes, m_scene.Name, words, ConsoleLine);
+            if (removed > 0)
+                m_log.InfoFormat("[WEATHER] Console clear in {0}: removed {1} wind volume(s).", m_scene.Name, removed);
+        }
+
+        private static void ConsoleLine(string line) => MainConsole.Instance.Output("{0}", line);
+
+        #endregion
     }
 }

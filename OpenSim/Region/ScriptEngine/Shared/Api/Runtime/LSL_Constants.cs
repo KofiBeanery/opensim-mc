@@ -1219,5 +1219,25 @@ namespace OpenSim.Region.ScriptEngine.Shared.ScriptBase
         public const int TRANSFER_BAD_ROOT = -5;
         public const int TRANSFER_NO_PERMS = -6;
         public const int TRANSFER_NO_ATTACHMENT = -7;
+
+        // The rules, shapes and results of osWindVolumeCreate (OpenSim.Region.Framework.Interfaces.WindVolumeRules).
+        public const int WV_SHAPE = 0;
+        public const int WV_CENTER = 1;
+        public const int WV_RADIUS = 2;
+        public const int WV_HEIGHT = 3;
+        public const int WV_FALLOFF = 4;
+        public const int WV_VELOCITY = 5;
+        public const int WV_LIFETIME = 6;
+        public const int WV_SPHERE = 0;
+        public const int WV_CYLINDER = 1;
+        public const int WV_ERR_DISABLED = -1;
+        public const int WV_ERR_NOT_ALLOWED = -2;
+        public const int WV_ERR_INVALID = -3;
+        public const int WV_ERR_TOO_LARGE = -4;
+        public const int WV_ERR_LIFETIME = -5;
+        public const int WV_ERR_TOO_FAST = -6;
+        public const int WV_ERR_REGION_FULL = -7;
+        public const int WV_ERR_OBJECT_FULL = -8;
+        public const int WV_ERR_NOT_FOUND = -9;
     }
 }
