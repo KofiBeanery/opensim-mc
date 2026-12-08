@@ -7,6 +7,7 @@
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'OpenSim.Data.MySQL'
                       Or '$(MSBuildProjectName)' == 'OpenSim.Region.CoreModules'
                       Or '$(MSBuildProjectName)' == 'OpenSim.Addons.OfflineIM'
+                      Or '$(MSBuildProjectName)' == 'OpenSim.Addons.Groups'
                       Or '$(MSBuildProjectName)' == 'OpenSim.Data.Tests'">
     <PackageReference Include="MySqlConnector" Version="2.5.0" />
   </ItemGroup>
